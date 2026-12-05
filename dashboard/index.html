@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied launch value</title>
+<link rel="stylesheet" href="radar.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="masthead-inner">
+    <div>
+      <h1>Token Launch Radar</h1>
+      <p class="tagline" id="tagline">Pre-token protocols, ranked by what a launch would be worth.</p>
+    </div>
+    <div class="masthead-stats" id="masthead-stats"></div>
+  </div>
+</header>
+<main id="app" aria-busy="true"></main>
+<footer class="colophon">
+  <p>Implied value is this board's own model claim, not a prediction that a token will exist.
+  It prices a protocol as its trading peers are priced: TVL &times; the peer median of market cap to TVL,
+  tilted by seven-day momentum and by years run without a token. Data: the sealed snapshot named above;
+  this page runs with no network.</p>
+</footer>
+<script src="../data.js"></script>
+<script src="radar.js"></script>
+</body>
+</html>

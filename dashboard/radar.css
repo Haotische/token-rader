@@ -130,5 +130,27 @@ ol.steps { margin: 0; padding-left: 22px; }
 ol.steps li { margin: 0 0 10px; }
 ol.steps li::marker { color: var(--accent); font-weight: 700; }
 
+.conf {
+  display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.03em;
+  border-radius: 999px; padding: 1px 8px; white-space: nowrap;
+}
+.conf-high { background: rgba(74, 222, 128, 0.12); color: var(--up); border: 1px solid rgba(74, 222, 128, 0.4); }
+.conf-medium { background: rgba(251, 191, 36, 0.1); color: var(--watch); border: 1px solid rgba(251, 191, 36, 0.35); }
+.conf-low { background: rgba(248, 113, 113, 0.1); color: var(--down); border: 1px solid rgba(248, 113, 113, 0.35); }
+.cell .conf { font-size: 13px; }
+
+.thesis { font-size: 16px; margin: 0 0 12px; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.two-col h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--faint); }
+ul.flags { margin: 0; padding-left: 18px; }
+ul.flags li { margin: 0 0 6px; font-size: 14px; }
+ul.flags.good li::marker { color: var(--up); }
+ul.flags.bad li::marker { color: var(--down); }
+@media (max-width: 700px) { .two-col { grid-template-columns: 1fr; } }
+
+.panel.method h4 { margin: 18px 0 6px; font-size: 15px; }
+.panel.method p { color: var(--ink); margin: 0 0 8px; max-width: 860px; }
+.panel.method table { margin: 10px 0 4px; }
+
 .colophon { max-width: 1180px; margin: 0 auto; padding: 6px 20px 30px; color: var(--faint); font-size: 13px; }
 .empty { color: var(--muted); padding: 28px; text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }

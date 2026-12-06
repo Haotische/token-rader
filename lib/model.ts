@@ -5,6 +5,7 @@
 // are worth per dollar of TVL, tilted by its own momentum and track record.
 //
 //   implied = TVL x peerMultiple x growthFactor x maturityFactor
+//             x chainFactor x stabilityFactor
 //
 // - peerMultiple is the median market-cap / TVL of the live-token protocols
 //   in the same family of categories, computed from the snapshot itself.
@@ -12,13 +13,27 @@
 //   A category with at least four live peers prices itself; a thinner
 //   category borrows its family's median; a family with too few peers falls
 //   back to the whole market's median. Exchange tokens are never peers:
-//   an exchange's market cap is not a protocol launch price.
+//   an exchange's market cap is not a protocol launch price. Each row also
+//   carries the peer group's 25th and 75th percentile multiples, so the
+//   board quotes a valuation range, not just a point.
 // - growthFactor reads the protocol's own seven-day TVL change, clamped to
-//   [-40, +80] percent and half-weighted, so one hot week moves a value by
-//   at most 40 percent.
+//   [-40, +80] percent and half-weighted — but asymmetrically: gains past
+//   +25 percent are quarter-weighted, because an inflow that large in one
+//   week is likelier rented incentive capital than organic growth, while
+//   outflows count in full.
 // - maturityFactor grows from 0.75 to 1.10 over four years of operating
 //   without a token: a protocol that has run for years tokenless has a
 //   record a launch price can stand on; a three-week-old one has less.
+// - chainFactor prices deployment concentration: a protocol live on one
+//   chain carries that chain's whole failure risk (0.94); breadth across
+//   five or more chains earns 1.01.
+// - stabilityFactor prices how mercenary a category's pre-token TVL is:
+//   the median absolute seven-day TVL swing of the category's tokenless
+//   protocols. Categories whose TVL churns (median swing past 4 percent)
+//   are discounted down to a floor of 0.92 — that TVL leaves faster.
+// - confidence scores the row's own evidence, 0 to 100: how direct and how
+//   deep its peer group is, how tightly those peers agree, whether the
+//   snapshot knows its age and momentum, and whether it clears the floor.
 //
 // No protocol is named anywhere in this file. The same arithmetic scores
 // every row, and the dashboard recomputes each row from the same inputs.
@@ -46,7 +61,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'peer-multiple-1';
+export const MODEL_VERSION = 'peer-multiple-2';
 
 /** How many early (below the floor) protocols the board adds to the watchlist. */
 export const EARLY_TAKE = 150;
@@ -60,6 +75,14 @@ const MIN_PEERS = 4;
 const GROWTH_MIN = -40;
 const GROWTH_MAX = 80;
 const GROWTH_WEIGHT = 0.5;
+const SPIKE_START = 25;
+const SPIKE_WEIGHT = 0.25;
+const CHAIN_FACTORS = [0.94, 0.94, 0.97, 0.99, 1.0];
+const CHAIN_WIDE = 1.01;
+const CHURN_FREE_PCT = 4;
+const CHURN_WEIGHT = 0.008;
+const CHURN_FLOOR = 0.92;
+const CHURN_MIN_GROUP = 8;
 const MATURITY_BASE = 0.75;
 const MATURITY_SPAN = 0.35;
 const MATURITY_DAYS = 1460;
@@ -136,11 +159,23 @@ function median(values: number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
+/** A quantile of a non-empty list by linear interpolation on a sorted copy. */
+function quantile(values: number[], q: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0]!;
+  const at = q * (sorted.length - 1);
+  const lo = Math.floor(at);
+  const hi = Math.ceil(at);
+  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (at - lo);
+}
+
 /** Where a multiple came from, so the dashboard can say it out loud. */
 export type MultipleSource = 'category' | 'family' | 'market';
 
 export interface Multiple {
   value: number;
+  p25: number;
+  p75: number;
   source: MultipleSource;
   peers: number;
 }
@@ -150,7 +185,7 @@ export interface PeerMultiples {
   byCategory: Map<string, Multiple>;
   byFamily: Map<string, Multiple>;
   market: Multiple;
-  families: { family: string; multiple: number; peers: number }[];
+  families: { family: string; multiple: number; p25: number; p75: number; peers: number }[];
 }
 
 /**
@@ -180,18 +215,33 @@ export function peerMultiples(snapshot: Snapshot): PeerMultiples {
       perFamily.set(fam, famList);
     }
   }
+  const describe = (ratios: number[], source: MultipleSource): Multiple => ({
+    value: median(ratios),
+    p25: quantile(ratios, 0.25),
+    p75: quantile(ratios, 0.75),
+    source,
+    peers: ratios.length,
+  });
   const byCategory = new Map<string, Multiple>();
   for (const [cat, ratios] of perCategory) {
-    if (ratios.length >= MIN_PEERS) byCategory.set(cat, { value: median(ratios), source: 'category', peers: ratios.length });
+    if (ratios.length >= MIN_PEERS) byCategory.set(cat, describe(ratios, 'category'));
   }
   const byFamily = new Map<string, Multiple>();
   for (const [fam, ratios] of perFamily) {
-    if (ratios.length >= MIN_PEERS) byFamily.set(fam, { value: median(ratios), source: 'family', peers: ratios.length });
+    if (ratios.length >= MIN_PEERS) byFamily.set(fam, describe(ratios, 'family'));
   }
-  const market: Multiple = { value: all.length > 0 ? median(all) : 0.2, source: 'market', peers: all.length };
+  const market: Multiple = all.length > 0
+    ? describe(all, 'market')
+    : { value: 0.2, p25: 0.2, p75: 0.2, source: 'market', peers: 0 };
   const families = [...perFamily.entries()]
     .filter(([, ratios]) => ratios.length >= MIN_PEERS)
-    .map(([family, ratios]) => ({ family, multiple: median(ratios), peers: ratios.length }))
+    .map(([family, ratios]) => ({
+      family,
+      multiple: median(ratios),
+      p25: quantile(ratios, 0.25),
+      p75: quantile(ratios, 0.75),
+      peers: ratios.length,
+    }))
     .sort((a, b) => (a.family < b.family ? -1 : 1));
   return { byCategory, byFamily, market, families };
 }
@@ -210,25 +260,166 @@ export function multipleFor(p: SnapshotProtocol, peers: PeerMultiples): Multiple
   return peers.market;
 }
 
+/** How violently a group's pre-token TVL moves in a week: the stickiness evidence. */
+export interface Churn {
+  /** Median absolute seven-day TVL change, in percent, of the group used. */
+  medianAbsPct: number;
+  groupSize: number;
+  source: 'category' | 'family' | 'market';
+}
+
+/**
+ * The churn of every category, family and the whole pre-token market, from
+ * the tokenless protocols themselves: a category's own members show whether
+ * its TVL stays or leaves, which is exactly what a launch price stands on.
+ */
+export function churnGroups(snapshot: Snapshot): {
+  byCategory: Map<string, Churn>;
+  byFamily: Map<string, Churn>;
+  market: Churn;
+} {
+  const perCategory = new Map<string, number[]>();
+  const perFamily = new Map<string, number[]>();
+  const all: number[] = [];
+  for (const p of snapshot.protocols) {
+    if (!recordsNoToken(p) || p.change_7d === null) continue;
+    const swing = Math.abs(p.change_7d);
+    all.push(swing);
+    if (p.category !== null) {
+      const list = perCategory.get(p.category) ?? [];
+      list.push(swing);
+      perCategory.set(p.category, list);
+    }
+    const fam = familyOf(p.category);
+    if (fam !== null) {
+      const famList = perFamily.get(fam) ?? [];
+      famList.push(swing);
+      perFamily.set(fam, famList);
+    }
+  }
+  const byCategory = new Map<string, Churn>();
+  for (const [cat, swings] of perCategory) {
+    if (swings.length >= CHURN_MIN_GROUP) {
+      byCategory.set(cat, { medianAbsPct: median(swings), groupSize: swings.length, source: 'category' });
+    }
+  }
+  const byFamily = new Map<string, Churn>();
+  for (const [fam, swings] of perFamily) {
+    if (swings.length >= CHURN_MIN_GROUP) {
+      byFamily.set(fam, { medianAbsPct: median(swings), groupSize: swings.length, source: 'family' });
+    }
+  }
+  return {
+    byCategory,
+    byFamily,
+    market: { medianAbsPct: all.length > 0 ? median(all) : 0, groupSize: all.length, source: 'market' },
+  };
+}
+
+/** The churn group one protocol is judged with: its category's, its family's, or the market's. */
+export function churnFor(
+  p: SnapshotProtocol,
+  churn: ReturnType<typeof churnGroups>,
+): Churn {
+  if (p.category !== null) {
+    const own = churn.byCategory.get(p.category);
+    if (own !== undefined) return own;
+  }
+  const fam = familyOf(p.category);
+  if (fam !== null) {
+    const famChurn = churn.byFamily.get(fam);
+    if (famChurn !== undefined) return famChurn;
+  }
+  return churn.market;
+}
+
+/** Deployment breadth, priced: one chain carries one chain's whole risk. */
+export function chainFactor(chainCount: number): number {
+  if (chainCount >= 5) return CHAIN_WIDE;
+  return CHAIN_FACTORS[Math.max(0, Math.min(chainCount, CHAIN_FACTORS.length - 1))]!;
+}
+
 /** The scored parts of one protocol's implied value. */
 export interface Score {
   implied: number;
+  impliedLow: number;
+  impliedHigh: number;
   multiple: Multiple;
   growthFactor: number;
   maturityFactor: number;
+  chainFactor: number;
+  stabilityFactor: number;
+  churn: Churn;
+  confidence: number;
   age: number | null;
 }
 
+/**
+ * How much of the evidence behind one row the model trusts, 0 to 100:
+ * a direct peer group (30/22/8 by source) deepened by its size (to 20),
+ * tightened by how far its middle half agrees (to 20), plus the snapshot
+ * knowing the protocol's age and momentum (10 each) and the protocol
+ * clearing the watchlist floor on TVL (10, scaled below it).
+ */
+export function confidenceOf(
+  p: SnapshotProtocol,
+  multiple: Multiple,
+  age: number | null,
+  floorUsd: number,
+): number {
+  let points = multiple.source === 'category' ? 30 : multiple.source === 'family' ? 22 : 8;
+  // Depth counts at full weight only for a close peer group: the whole
+  // market being deep says nothing about how well it prices this protocol.
+  points += multiple.source === 'market' ? Math.min(multiple.peers, 20) * 0.25 : Math.min(multiple.peers, 20);
+  const spread = multiple.value > 0 ? (multiple.p75 - multiple.p25) / multiple.value : 1.5;
+  points += clamp(20 * (1 - spread / 1.5), 0, 20);
+  if (age !== null) points += 10;
+  if (p.change_7d !== null) points += 10;
+  points += p.tvl_usd >= floorUsd ? 10 : p.tvl_usd >= floorUsd / 5 ? 5 : 2;
+  return Math.round(clamp(points, 0, 100));
+}
+
+export type ConfidenceTier = 'high' | 'medium' | 'low';
+
+export function confidenceTier(confidence: number): ConfidenceTier {
+  return confidence >= 65 ? 'high' : confidence >= 40 ? 'medium' : 'low';
+}
+
 /** Score one pre-token protocol from the snapshot's own figures. */
-export function score(p: SnapshotProtocol, asOf: string, peers: PeerMultiples): Score {
+export function score(
+  p: SnapshotProtocol,
+  asOf: string,
+  peers: PeerMultiples,
+  churn: ReturnType<typeof churnGroups>,
+  floorUsd: number,
+): Score {
   const multiple = multipleFor(p, peers);
-  const growthPct = clamp(p.change_7d ?? 0, GROWTH_MIN, GROWTH_MAX);
+  const rawGrowth = clamp(p.change_7d ?? 0, GROWTH_MIN, GROWTH_MAX);
+  const growthPct = rawGrowth <= SPIKE_START ? rawGrowth : SPIKE_START + (rawGrowth - SPIKE_START) * SPIKE_WEIGHT;
   const growthFactor = 1 + (growthPct / 100) * GROWTH_WEIGHT;
   const age = ageDays(asOf, p.listed_at);
   const ageForModel = age ?? UNKNOWN_AGE_DAYS;
   const maturityFactor = MATURITY_BASE + (Math.min(ageForModel, MATURITY_DAYS) / MATURITY_DAYS) * MATURITY_SPAN;
-  const implied = Math.max(1, Math.round(p.tvl_usd * multiple.value * growthFactor * maturityFactor));
-  return { implied, multiple, growthFactor, maturityFactor, age };
+  const chains = chainFactor(p.chains.length);
+  const churnUsed = churnFor(p, churn);
+  const stabilityFactor = clamp(1 - Math.max(0, churnUsed.medianAbsPct - CHURN_FREE_PCT) * CHURN_WEIGHT, CHURN_FLOOR, 1);
+  const rest = growthFactor * maturityFactor * chains * stabilityFactor;
+  const implied = Math.max(1, Math.round(p.tvl_usd * multiple.value * rest));
+  const impliedLow = Math.max(1, Math.round(p.tvl_usd * multiple.p25 * rest));
+  const impliedHigh = Math.max(implied, Math.round(p.tvl_usd * multiple.p75 * rest));
+  return {
+    implied,
+    impliedLow: Math.min(impliedLow, implied),
+    impliedHigh,
+    multiple,
+    growthFactor,
+    maturityFactor,
+    chainFactor: chains,
+    stabilityFactor,
+    churn: churnUsed,
+    confidence: confidenceOf(p, multiple, age, floorUsd),
+    age,
+  };
 }
 
 // ---------------------------------------------------------------- eligibility
@@ -316,6 +507,115 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
   ];
 }
 
+// ------------------------------------------------------- row explanations
+
+const fmtUsdShort = (n: number): string => {
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `$${Math.round(n / 1e3)}K`;
+  return `$${Math.round(n)}`;
+};
+const fmtX = (n: number): string => `${Math.round(n * 100) / 100}x`;
+const fmtPct1 = (n: number): string => `${n > 0 ? '+' : ''}${Math.round(n * 10) / 10}%`;
+/** Lowercase a clause's first letter, unless it opens with an acronym (TVL, …). */
+const lowerFirst = (s: string): string =>
+  s.length > 1 && /[A-Z]/.test(s[0]!) && /[A-Z]/.test(s[1]!) ? s : s.length > 0 ? s[0]!.toLowerCase() + s.slice(1) : s;
+
+/** Where one protocol stands in its own category's pre-token field, by TVL. */
+export function categoryStandings(snapshot: Snapshot): Map<string, { rank: number; count: number }> {
+  const byCategory = new Map<string, SnapshotProtocol[]>();
+  for (const p of snapshot.protocols) {
+    if (!recordsNoToken(p) || p.category === null) continue;
+    const list = byCategory.get(p.category) ?? [];
+    list.push(p);
+    byCategory.set(p.category, list);
+  }
+  const standings = new Map<string, { rank: number; count: number }>();
+  for (const list of byCategory.values()) {
+    const sorted = [...list].sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : 1));
+    sorted.forEach((p, i) => standings.set(p.slug, { rank: i + 1, count: sorted.length }));
+  }
+  return standings;
+}
+
+/**
+ * One row's reasoning, assembled from its own figures: the drivers that
+ * carry its value, the flags that could break it, and a two-sentence
+ * thesis. Every clause is conditional on the row's record — nothing here
+ * is written for a protocol the arithmetic has not already scored.
+ */
+export function explain(
+  p: SnapshotProtocol,
+  tier: 'watchlist' | 'early',
+  s: Score,
+  ctx: { rank: number; boardSize: number; marketMultiple: number; floorUsd: number; catRank: number; catCount: number },
+): { drivers: string[]; risks: string[]; thesis: string } {
+  const drivers: string[] = [];
+  const risks: string[] = [];
+  const cat = p.category ?? 'uncategorised';
+  if (ctx.catRank === 1 && ctx.catCount >= 3) {
+    drivers.push(`Largest tokenless ${cat} protocol in the snapshot, at ${fmtUsdShort(p.tvl_usd)} of TVL`);
+  }
+  if (s.multiple.value >= ctx.marketMultiple * 1.2) {
+    drivers.push(
+      `Its trading peers price at ${fmtX(s.multiple.value)} of TVL, ${Math.round((s.multiple.value / ctx.marketMultiple - 1) * 100)}% above the market median of ${fmtX(ctx.marketMultiple)}`,
+    );
+  }
+  if (p.change_7d !== null && p.change_7d >= 3) {
+    drivers.push(`TVL momentum into the snapshot: ${fmtPct1(p.change_7d)} in seven days`);
+  }
+  if (s.age !== null && s.age >= 730) {
+    drivers.push(`${(s.age / 365).toFixed(1)} years operating without a token — a track record a launch price can stand on`);
+  }
+  if (p.chains.length >= 5) {
+    drivers.push(`Deployed across ${p.chains.length} chains, so no single chain carries the position`);
+  }
+  if (tier === 'watchlist' && p.tvl_usd >= 3 * ctx.floorUsd) {
+    drivers.push(`TVL is ${Math.round(p.tvl_usd / ctx.floorUsd)}x the ${fmtUsdShort(ctx.floorUsd)} watchlist floor`);
+  }
+  if (drivers.length === 0) {
+    drivers.push(`Priced from ${s.multiple.peers} trading peers at ${fmtX(s.multiple.value)} of TVL`);
+  }
+
+  if (p.chains.length <= 1) {
+    risks.push('Single-chain deployment: one chain\'s failure is the whole position');
+  }
+  if (s.multiple.source === 'market') {
+    risks.push(`No close peer group prices it: the value rests on the whole-market median of ${s.multiple.peers} trading protocols`);
+  } else if (s.multiple.peers < 8) {
+    risks.push(`Thin peer set: the multiple rests on only ${s.multiple.peers} trading protocols`);
+  }
+  if (p.change_7d !== null && p.change_7d > SPIKE_START) {
+    risks.push(`The ${fmtPct1(p.change_7d)} weekly inflow is spike-sized; gains past +${SPIKE_START}% are quarter-weighted as likely incentive-driven`);
+  }
+  if (p.change_7d !== null && p.change_7d <= -10) {
+    risks.push(`TVL is leaving: ${fmtPct1(p.change_7d)} in the seven days to the snapshot`);
+  }
+  if (s.stabilityFactor <= 0.97) {
+    risks.push(`High-churn group: tokenless ${cat} TVL swings a median ${Math.round(s.churn.medianAbsPct * 10) / 10}% a week, so this TVL has a record of leaving`);
+  }
+  if (s.age === null) {
+    risks.push('Listing date unknown: the maturity term assumes 300 days instead of measuring them');
+  } else if (s.age < 365) {
+    risks.push(`Young protocol: ${s.age} days operating without a token`);
+  }
+  if (s.multiple.value <= ctx.marketMultiple * 0.6) {
+    risks.push(`Its peers price cheaply (${fmtX(s.multiple.value)} against a ${fmtX(ctx.marketMultiple)} market median), which caps the launch value`);
+  }
+  if (tier === 'early') {
+    risks.push(`Early row: below the ${fmtUsdShort(ctx.floorUsd)} watchlist floor, so the evidence behind it is thinner`);
+  }
+  if (risks.length === 0) {
+    risks.push('No dominant flag: the peer group is direct, the inputs are complete and the TVL is not spiking or leaving');
+  }
+
+  const head = ctx.catCount >= 2 && ctx.catRank > 0
+    ? `Ranks #${ctx.rank} of ${ctx.boardSize} on this board and #${ctx.catRank} by TVL among ${ctx.catCount} tokenless ${cat} protocols.`
+    : `Ranks #${ctx.rank} of ${ctx.boardSize} on this board.`;
+  const thesis = `${head} What carries the value: ${lowerFirst(drivers[0]!)}. What could break it: ${lowerFirst(risks[0]!)}.`;
+  return { drivers: drivers.slice(0, 3), risks: risks.slice(0, 3), thesis };
+}
+
 // ---------------------------------------------------------------- the board
 
 /** One row of board.json. */
@@ -336,13 +636,25 @@ export interface BoardRow {
   multiple_peers: number;
   growth_factor: number;
   maturity_factor: number;
+  chain_factor: number;
+  stability_factor: number;
+  category_churn_pct: number;
   implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
+  confidence: number;
+  confidence_tier: ConfidenceTier;
+  drivers: string[];
+  risks: string[];
+  thesis: string;
   farm_steps: string[];
 }
 
 /** Build the ranked board: the whole watchlist, then the strongest early rows. */
 export function buildBoard(snapshot: Snapshot): BoardRow[] {
   const peers = peerMultiples(snapshot);
+  const churn = churnGroups(snapshot);
+  const standings = categoryStandings(snapshot);
   const index = new Map(snapshot.protocols.map((p) => [p.slug, p]));
   const chosen = new Map<string, 'watchlist' | 'early'>();
   for (const slug of snapshot.watchlist) {
@@ -356,29 +668,50 @@ export function buildBoard(snapshot: Snapshot): BoardRow[] {
 
   const scored = [...chosen.entries()].map(([slug, tier]) => {
     const p = index.get(slug)!;
-    return { p, tier, s: score(p, snapshot.as_of, peers) };
+    return { p, tier, s: score(p, snapshot.as_of, peers, churn, snapshot.floor_usd) };
   });
   scored.sort((a, b) => b.s.implied - a.s.implied || b.p.tvl_usd - a.p.tvl_usd || (a.p.slug < b.p.slug ? -1 : 1));
-  return scored.map(({ p, tier, s }, i) => ({
-    rank: i + 1,
-    slug: p.slug,
-    name: p.name,
-    category: p.category,
-    family: familyOf(p.category) ?? 'All protocols',
-    chains: p.chains,
-    tvl_usd: p.tvl_usd,
-    change_7d: p.change_7d,
-    listed_at: p.listed_at,
-    age_days: s.age,
-    tier,
-    peer_multiple: round4(s.multiple.value),
-    multiple_source: s.multiple.source,
-    multiple_peers: s.multiple.peers,
-    growth_factor: round4(s.growthFactor),
-    maturity_factor: round4(s.maturityFactor),
-    implied_value_usd: s.implied,
-    farm_steps: farmSteps(p, s.age),
-  }));
+  return scored.map(({ p, tier, s }, i) => {
+    const standing = standings.get(p.slug) ?? { rank: 0, count: 0 };
+    const why = explain(p, tier, s, {
+      rank: i + 1,
+      boardSize: scored.length,
+      marketMultiple: peers.market.value,
+      floorUsd: snapshot.floor_usd,
+      catRank: standing.rank,
+      catCount: standing.count,
+    });
+    return {
+      rank: i + 1,
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      family: familyOf(p.category) ?? 'All protocols',
+      chains: p.chains,
+      tvl_usd: p.tvl_usd,
+      change_7d: p.change_7d,
+      listed_at: p.listed_at,
+      age_days: s.age,
+      tier,
+      peer_multiple: round4(s.multiple.value),
+      multiple_source: s.multiple.source,
+      multiple_peers: s.multiple.peers,
+      growth_factor: round4(s.growthFactor),
+      maturity_factor: round4(s.maturityFactor),
+      chain_factor: round4(s.chainFactor),
+      stability_factor: round4(s.stabilityFactor),
+      category_churn_pct: Math.round(s.churn.medianAbsPct * 100) / 100,
+      implied_value_usd: s.implied,
+      implied_low_usd: s.impliedLow,
+      implied_high_usd: s.impliedHigh,
+      confidence: s.confidence,
+      confidence_tier: confidenceTier(s.confidence),
+      drivers: why.drivers,
+      risks: why.risks,
+      thesis: why.thesis,
+      farm_steps: farmSteps(p, s.age),
+    };
+  });
 }
 
 const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
@@ -421,7 +754,8 @@ export interface RadarData {
   board_size: number;
   early_size: number;
   live_size: number;
-  family_multiples: { family: string; multiple: number; peers: number }[];
+  family_multiples: { family: string; multiple: number; p25: number; p75: number; peers: number }[];
+  market_multiple: { multiple: number; p25: number; p75: number; peers: number };
   rows: BoardRow[];
   live: LiveRow[];
 }
@@ -440,7 +774,19 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     board_size: board.length,
     early_size: board.filter((r) => r.tier === 'early').length,
     live_size: live.length,
-    family_multiples: peers.families.map((f) => ({ family: f.family, multiple: round4(f.multiple), peers: f.peers })),
+    family_multiples: peers.families.map((f) => ({
+      family: f.family,
+      multiple: round4(f.multiple),
+      p25: round4(f.p25),
+      p75: round4(f.p75),
+      peers: f.peers,
+    })),
+    market_multiple: {
+      multiple: round4(peers.market.value),
+      p25: round4(peers.market.p25),
+      p75: round4(peers.market.p75),
+      peers: peers.market.peers,
+    },
     rows: board,
     live,
   };

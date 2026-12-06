@@ -20,7 +20,10 @@
 <footer class="colophon">
   <p>Implied value is this board's own model claim, not a prediction that a token will exist.
   It prices a protocol as its trading peers are priced: TVL &times; the peer median of market cap to TVL,
-  tilted by seven-day momentum and by years run without a token. Data: the sealed snapshot named above;
+  tilted by seven-day momentum and by years run without a token, then discounted for single-chain
+  concentration and for categories whose TVL churns — with a per-row confidence score and a
+  peer-quartile range, so the board shows the width of its own estimates. The full model, its inputs
+  and its limits are under Methodology in the app. Data: the sealed snapshot named above;
   this page runs with no network.</p>
 </footer>
 <script src="../data.js"></script>

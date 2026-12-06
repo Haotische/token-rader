@@ -33,7 +33,12 @@ Protocols that already trade price themselves: for each family of categories
 median market-cap-to-TVL multiple of the family's live-token members in the
 snapshot, winsorised so one outlier cannot set the price. A pre-token
 protocol's implied value is its own TVL times its family's multiple, tilted
-by its seven-day TVL momentum and by how long it has operated without a
-token. No protocol is named or special-cased anywhere: the same arithmetic
+by its seven-day TVL momentum (asymmetrically: inflow spikes past +25% are
+quarter-weighted as likely incentive-driven) and by how long it has operated
+without a token, then discounted for single-chain concentration and for
+categories whose pre-token TVL churns. Each row also carries the peer
+group's 25th–75th percentile valuation range and a 0–100 confidence score
+grading the evidence behind the number; the dashboard's Methodology view
+states the whole model, its inputs and its limits. No protocol is named or special-cased anywhere: the same arithmetic
 scores every row, and the dashboard recomputes each row from the same inputs
 so the page and the board cannot disagree.
